@@ -1,0 +1,35 @@
+{
+  "stage": "stage3b_postcorr_landmark_finetuning",
+  "script": "training/train_copd_postcorr_landmark_residual.py",
+  "feature_backbone": "configs/stage3a_x8_aw2_syn010.json (step_000800.trch, output layers re-zeroed)",
+  "train_cases": [1, 2, 3, 4, 5, 6, 7, 8],
+  "selection_holdout_cases": [9, 10],
+  "landmarks_per_case": 300,
+  "max_steps": 150,
+  "selected_step": 25,
+  "loo_eval_max_steps": 25,
+  "batch_size": 1,
+  "optimizer": "AdamW",
+  "lr": 2e-5,
+  "eta_min": 2e-6,
+  "lr_scheduler": "CosineAnnealingLR",
+  "weight_decay": 1e-5,
+  "grad_clip_norm": 5.0,
+  "max_velocity": 2.0,
+  "ss_steps": 6,
+  "loss_weights": {
+    "tre_weight": 1.0,
+    "ncc_weight": 0.05,
+    "smooth_weight": 0.05,
+    "jac_weight": 10.0,
+    "jac_min": 0.05,
+    "velocity_weight": 0.10
+  },
+  "inference_scales": {
+    "corrfield_alpha": 1.20,
+    "residual_alpha": 0.50
+  },
+  "checkpoint_every": 25,
+  "seed": 2026,
+  "selected_checkpoint": "postcorr_landmark_step_000025.trch"
+}

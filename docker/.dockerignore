@@ -1,0 +1,5 @@
+third_party/Lung250M-4B/.git
+__pycache__
+*.pyc
+*.log
+test_output

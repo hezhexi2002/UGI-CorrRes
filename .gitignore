@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.DS_Store
+._.DS_Store
+*.trch
+*.pt
+*.pth
+*.nii
+*.nii.gz
+*.npz
+*.tar
+*.tar.gz
+*.sif
