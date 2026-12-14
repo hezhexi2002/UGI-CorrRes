@@ -135,15 +135,26 @@ def split_paths(
         if missing:
             raise ValueError(f"Unknown validation subjects: {sorted(missing)}")
         val_paths = sorted(by_subject[subject] for subject in wanted)
-        train_paths = sorted(path for path in paths if path not in set(val_paths))
+        val_set = set(val_paths)
+        train_paths = sorted(path for path in paths if path not in val_set)
         if not train_paths or not val_paths:
             raise ValueError("Explicit split must leave non-empty train and validation sets")
-        return train_paths, val_paths
-    if val_count <= 0 or val_count >= len(paths):
-        raise ValueError("val-count must be positive and smaller than the cache")
-    rng = random.Random(seed)
-    rng.shuffle(paths)
-    return sorted(paths[val_count:]), sorted(paths[:val_count])
+    else:
+        if val_count <= 0 or val_count >= len(paths):
+            raise ValueError("val-count must be positive and smaller than the cache")
+        rng = random.Random(seed)
+        rng.shuffle(paths)
+        train_paths, val_paths = sorted(paths[val_count:]), sorted(paths[:val_count])
+
+    # The x4/x8 views contain multiple names pointing to the same COPD pair.
+    train_sources = {p.resolve(strict=True) for p in train_paths}
+    val_sources = {p.resolve(strict=True) for p in val_paths}
+    if train_sources & val_sources:
+        raise ValueError(
+            "Train and validation contain aliases of the same pair. "
+            "Use --val-subject-list with official_val40.txt for oversampled views."
+        )
+    return train_paths, val_paths
 
 
 def real_loss(model, batch, args, mind_metric, device):
@@ -337,7 +348,8 @@ def main():
     teacher_dir = Path(args.teacher_dir).expanduser() if args.teacher_dir else None
     output = Path(args.output_dir).expanduser()
     checkpoints = output / "checkpoints"
-    checkpoints.mkdir(parents=True, exist_ok=False)
+    if args.anchor_weight > 0 and teacher_dir is None:
+        raise ValueError("Positive --anchor-weight requires --teacher-dir")
     train_paths, val_paths = split_paths(
         cache_dir, args.val_count, args.seed, args.val_subject_list
     )
@@ -351,6 +363,7 @@ def main():
             raise FileNotFoundError(f"Missing CorrField teachers: {missing[:10]}")
         if args.batch_size != 1:
             raise ValueError("CorrField teacher training requires --batch-size 1")
+    checkpoints.mkdir(parents=True, exist_ok=False)
     (output / "split.json").write_text(
         json.dumps(
             {

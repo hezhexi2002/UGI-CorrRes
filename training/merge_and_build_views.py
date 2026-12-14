@@ -16,7 +16,7 @@ def safe_link(source: Path, destination: Path) -> None:
         return
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    destination.symlink_to(source)
+    destination.symlink_to(source.absolute())
 
 
 def merge_cache(project: Path) -> list[Path]:

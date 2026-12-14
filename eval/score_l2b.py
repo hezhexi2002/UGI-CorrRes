@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
-"""Learn2Breath public PSMAReg proxy scorer.
+"""Historical PSMAReg proxy and shared NLST validation helpers.
 
-The lobe Dice path matches the private validation scorer, but the folding term
-below does not.  Use ``score_l2b_official_exact.py`` for validation decisions;
-it reproduces the private centered-difference, fixed-lobe-mask folding value.
-
-官方 scorer（基于 PSMAReg scoring.py + Codabench Dataset 页约定）硬事实:
-  - DVF 文件名 NLST_XXXX_DVF.nii.gz，定义在 INSP 网格，EXP->INSP（warp EXP moving -> INSP fixed）。
-  - channel-first [3,X,Y,Z]（shape[0]!=3 时自动 permute(3,0,1,2)）。
-  - scorer 对提交 DVF F.interpolate(scale_factor=2, trilinear, align_corners=False) 上采样到全分辨率再 warp。
-    => 提交件是半分辨率 (3,112,96,112)，pixdim = INSP spacing x 2。
-  - SpatialTransformer(size=(224,192,224), mode='nearest')，new_locs = identity_grid + flow，3D channel 反转 [2,1,0] 送 grid_sample(align_corners=False)。
-  - lobe Dice: 对每个 lobe label 求 Dice 后取均值; L2B lobe label = [8,16,32,64,128]。
-  - public-proxy folding: trans = pred_disp(full) + get_identity_grid; mask = INSP_CT[1:-1,1:-1,1:-1] > 0; percent_ndv = non_diff_volume / total_voxels * 100。
-
-本脚本逐 case 输出 mean_lobe_dsc / folding_percent / composite，并在末尾给均值。
-Composite formula: mean_dsc - folding_percent / 100.
+Use score_l2b_official_exact.py for our reconstruction of the validation scores.
+This legacy CLI needs the separate PSMAReg digital_diffeomorphism helper.
+Neither script evaluates the private COPDGene test set.
 """
 
 from __future__ import annotations
@@ -30,17 +18,12 @@ import torch
 import torch.nn.functional as F
 import nibabel as nib
 
-# bundled digital_diffeomorphism + surface_distance 必须取自 PSMAReg scorer 目录，
-# 不是 pip 的 digital-diffeomorphism（API 不同）。
-DEFAULT_SCORER_DIR = Path("~/l2b/Learn2Reg26_PSMA/psmareg_scoring_program").expanduser()
-
 LOBE_LABELS = [8, 16, 32, 64, 128]
-FULL_SIZE = (224, 192, 224)  # (H, W, D) — INSP 全分辨率
-UPSAMPLE_FACTOR = 2  # scorer 固定 x2 trilinear 上采样
+FULL_SIZE = (224, 192, 224)  # INSP lattice in (X, Y, Z) order
 
 
 class SpatialTransformer(torch.nn.Module):
-    """与官方 scorer 完全一致的 N-D SpatialTransformer (VoxMorph)."""
+    """Warp moving labels using the convention used for validation."""
 
     def __init__(self, size, mode="bilinear"):
         super().__init__()
@@ -68,51 +51,48 @@ class SpatialTransformer(torch.nn.Module):
 
 def compute_lobe_dice_scores(fixed_lobe: np.ndarray, warped_moving_lobe: np.ndarray,
                              label_ids=LOBE_LABELS) -> dict[str, float]:
-    from surface_distance import metrics as surface_metrics
+    if fixed_lobe.shape != warped_moving_lobe.shape:
+        raise ValueError("Lobe maps must be on the same grid")
+    if not (np.isfinite(fixed_lobe).all() and np.isfinite(warped_moving_lobe).all()):
+        raise ValueError("Lobe maps must be finite")
     scores = {}
     for lid in label_ids:
-        d = surface_metrics.compute_dice_coefficient(
-            fixed_lobe == lid, warped_moving_lobe == lid)
-        if not np.isnan(d):
-            scores[str(lid)] = float(d)
+        a, b = fixed_lobe == lid, warped_moving_lobe == lid
+        denominator = np.count_nonzero(a) + np.count_nonzero(b)
+        if denominator:  # Skip a label absent on both sides, as in surface_distance.
+            scores[str(lid)] = 2.0 * np.count_nonzero(a & b) / denominator
+    if not scores:
+        raise ValueError("No requested lobe labels found in either volume")
     return scores
 
 
 def compute_mean_lobe_dice(fixed_lobe: np.ndarray, warped_moving_lobe: np.ndarray,
                            label_ids=LOBE_LABELS) -> float:
     scores = compute_lobe_dice_scores(fixed_lobe, warped_moving_lobe, label_ids)
-    if not scores:
-        return float("nan")
     return float(np.mean(list(scores.values())))
 
 
 def load_disp(path: Path, device: torch.device, target_size=FULL_SIZE) -> torch.Tensor:
-    """加载 DVF -> [1,3,X,Y,Z];自动 channel-first;必要时 trilinear 上采到全分辨率(值已是全分辨voxel量纲则上采值不变).
-    若提交件已是全分辨率则跳过上采."""
-    arr = nib.load(str(path)).get_fdata()
-    t = torch.from_numpy(np.asarray(arr, dtype=np.float32)).to(device)
-    if t.shape[0] != 3:
-        t = t.permute(3, 0, 1, 2).contiguous()
+    """Read [3,X,Y,Z] or [X,Y,Z,3] in full-grid voxel units.
+
+    Legacy inputs on a half-sized lattice still store full-grid displacements.
+    Interpolation changes only their sampling density.
+    """
+    arr = nib.load(str(path)).get_fdata(dtype=np.float32)
+    target = tuple(target_size)
+    allowed = {target, tuple(n // 2 for n in target)}
+    if arr.ndim == 4 and arr.shape[0] == 3 and arr.shape[1:] in allowed:
+        pass
+    elif arr.ndim == 4 and arr.shape[-1] == 3 and arr.shape[:-1] in allowed:
+        arr = np.moveaxis(arr, -1, 0)
     else:
-        t = t.clone()
-    t = t.unsqueeze(0)
-    cur = t.shape[2:]
-    if cur != target_size:
-        # 半分辨率(或其他):上采到全分辨率;displacement 值已对应全分辨率voxel量纲时直接插值即可
-        # 若是 PSMAReg 惯例(scale_factor=2 上采且不调值),这里也等价
-        f = tuple(tgt / c for tgt, c in zip(target_size, cur))
-        # 比例须一致才 scale_factor; 否则用 size=
-        if len(set(f)) == 1:
-            with torch.inference_mode():
-                t = F.interpolate(t, scale_factor=f[0], mode="trilinear", align_corners=False)
-        else:
-            with torch.inference_mode():
-                t = F.interpolate(t, size=target_size, mode="trilinear", align_corners=False)
-        # 若半分辨率数组值是半分辨率voxel量纲,需按上采比例放大位移值(保持物理意义)
-        # PSMAReg scorer F.interpolate(scale_factor=2)不放大值 -> 提交值已是fullresvox量纲.
-        # 这里只需补全采样点,不改语义,但若 DVF 是半分辨率vox量纲则需乘比例.
-        # 本项目 baseline --full-res 已经在半分辨率补到全分辨率且值是fullres量纲,故无需再调.
-    return t  # [1,3,224,192,224]
+        raise ValueError(f"Unexpected displacement shape {arr.shape} for {path}")
+    if not np.isfinite(arr).all():
+        raise ValueError(f"Non-finite displacement in {path}")
+    field = torch.from_numpy(np.ascontiguousarray(arr))[None].to(device)
+    if tuple(field.shape[2:]) != target:
+        field = F.interpolate(field, size=target, mode="trilinear", align_corners=False)
+    return field
 
 
 def case_subjects(val_root: Path, limit=None):
@@ -143,13 +123,15 @@ def score_case(subject: str, pred_dir: Path, ct_dir: Path, seg_dir: Path,
     lobe_dice = compute_lobe_dice_scores(insp_lobe, warped_lobe)
     mean_dsc = float(np.mean(list(lobe_dice.values())))
 
-    # folding — 在全分辨率上算
+    # Legacy folding is evaluated on the full lattice.
     disp_np = disp.squeeze(0).cpu().numpy()  # [3,224,192,224]
     trans = disp_np + dd.get_identity_grid(disp_np)
     jac_dets = dd.calc_jac_dets(trans)
     mask = insp_ct[1:-1, 1:-1, 1:-1] > 0
     _, _, non_diff_volume, _ = dd.calc_measurements(jac_dets, mask)
     total_voxels = float(np.sum(mask))
+    if not total_voxels:
+        raise ValueError("Empty proxy mask")
     folding = non_diff_volume / total_voxels * 100.0
 
     composite = mean_dsc - folding / 100.0
@@ -164,19 +146,20 @@ def score_case(subject: str, pred_dir: Path, ct_dir: Path, seg_dir: Path,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pred-dir", required=True, help="目录含 NLST_XXXX_DVF.nii.gz")
-    ap.add_argument("--val-root", default="~/l2b/data/Learn2Breath_train_val_data/validation",
-                    help="validation 根目录（含 ct_data/ seg_net/）")
-    ap.add_argument("--scorer-dir", default=str(DEFAULT_SCORER_DIR),
-                    help="psmareg_scoring_program 目录（含 digital_diffeomorphism.py + surface_distance/）")
+    ap.add_argument("--pred-dir", required=True, help="Directory containing NLST_XXXX_DVF.nii.gz")
+    ap.add_argument("--val-root", required=True, help="Validation root with ct_data/ and seg_net/")
+    ap.add_argument("--scorer-dir", required=True, help="PSMAReg directory with digital_diffeomorphism.py")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--subjects", nargs="*", default=None)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--json-out", default=None,
-                    help="Optional path for exact per-case and aggregate metrics")
+                    help="Optional path for per-case and aggregate proxy metrics")
     args = ap.parse_args()
 
-    sys.path.insert(0, args.scorer_dir)
+    scorer_dir = Path(args.scorer_dir).expanduser().resolve()
+    if not (scorer_dir / "digital_diffeomorphism.py").is_file():
+        ap.error("Legacy folding requires digital_diffeomorphism.py. For validation use score_l2b_official_exact.py.")
+    sys.path.insert(0, str(scorer_dir))
     import digital_diffeomorphism as dd
 
     device = torch.device(args.device)
@@ -187,6 +170,8 @@ def main():
     ct_dir, seg_dir, subjects = case_subjects(val_root)
     if args.subjects:
         want = set(args.subjects)
+        if want - set(subjects):
+            ap.error(f"Unknown subjects: {sorted(want - set(subjects))}")
         subjects = [s for s in subjects if s in want]
     if args.limit:
         subjects = subjects[: args.limit]
@@ -209,7 +194,7 @@ def main():
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps({
                 "formula": "mean_dsc - folding_percent / 100",
-                "folding_implementation": "public PSMAReg proxy; validate final value on Codabench",
+                "folding_implementation": "historical PSMAReg proxy, positive-CT mask",
                 "cases": rows,
                 "mean_dsc": float(md),
                 "folding_percent": float(mf),
@@ -217,7 +202,7 @@ def main():
                 "n": len(rows),
             }, indent=2, sort_keys=True))
     else:
-        print("No subjects scored.")
+        ap.error("No subjects scored. Check --val-root and --subjects.")
 
 
 if __name__ == "__main__":

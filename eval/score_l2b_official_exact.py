@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Exact local replica of the Learn2Breath validation metric.
+"""Local reconstruction checked against archived NLST validation submissions.
 
-The public PSMAReg digital-diffeomorphism helper is not the metric used by the
-private validation scorer.  The private folding term is the percentage of
-non-positive determinants of ``I + grad(u)`` computed with centered finite
-differences, cropped by one voxel on every side, inside the fixed lobe mask.
+We count non-positive centered Jacobian determinants inside the fixed lobe
+mask after cropping one voxel on each face. This is a validation diagnostic.
+The organizers evaluate hidden COPDGene cases separately.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import nibabel as nib
@@ -19,7 +17,6 @@ import numpy as np
 import torch
 
 from score_l2b import (
-    DEFAULT_SCORER_DIR,
     FULL_SIZE,
     SpatialTransformer,
     case_subjects,
@@ -55,7 +52,11 @@ def central_jacobian_determinant(displacement: np.ndarray) -> np.ndarray:
 
 
 def exact_folding_percent(displacement: np.ndarray, fixed_lobe: np.ndarray) -> float:
+    if displacement.shape[1:] != fixed_lobe.shape or not np.isfinite(displacement).all():
+        raise ValueError("Expected a finite displacement on the fixed grid")
     determinant = central_jacobian_determinant(displacement)
+    if not np.isfinite(determinant).all():
+        raise ValueError("Non-finite Jacobian determinant")
     lung = fixed_lobe[1:-1, 1:-1, 1:-1] > 0
     denominator = int(lung.sum())
     if denominator == 0:
@@ -84,6 +85,9 @@ def score_case(
         str(seg_dir / f"NLST_{subject}_EXP_lobe.nii.gz")
     ).get_fdata(dtype=np.float32)
 
+    if (fixed_lobe.shape != FULL_SIZE or moving_lobe.shape != FULL_SIZE
+            or not np.isfinite(moving_lobe).all()):
+        raise ValueError(f"Invalid NLST labels for subject {subject}")
     moving = torch.from_numpy(moving_lobe).to(device)[None, None]
     with torch.inference_mode():
         warped = spatial_transformer(moving, displacement)[0, 0]
@@ -103,23 +107,22 @@ def score_case(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pred-dir", required=True)
-    parser.add_argument(
-        "--val-root", default="~/l2b/data/Learn2Breath_train_val_data/validation"
-    )
-    parser.add_argument("--scorer-dir", default=str(DEFAULT_SCORER_DIR))
+    parser.add_argument("--val-root", required=True)
+    parser.add_argument("--scorer-dir", help="Deprecated, accepted for compatibility only.")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--subjects", nargs="*")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--json-out")
     args = parser.parse_args()
 
-    sys.path.insert(0, str(Path(args.scorer_dir).expanduser()))
     device = torch.device(args.device)
     transformer = SpatialTransformer(FULL_SIZE, mode="nearest").to(device).eval()
     val_root = Path(args.val_root).expanduser()
     ct_dir, seg_dir, subjects = case_subjects(val_root)
     if args.subjects:
         requested = set(args.subjects)
+        if requested - set(subjects):
+            parser.error(f"Unknown subjects: {sorted(requested - set(subjects))}")
         subjects = [subject for subject in subjects if subject in requested]
     if args.limit:
         subjects = subjects[: args.limit]
@@ -138,8 +141,7 @@ def main() -> None:
         )
 
     if not rows:
-        print("No subjects scored.")
-        return
+        parser.error("No subjects scored. Check --val-root and --subjects.")
 
     mean_dsc = float(np.mean([row["mean_dsc"] for row in rows]))
     folding = float(np.mean([row["folding_percent"] for row in rows]))
