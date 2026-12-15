@@ -1,8 +1,8 @@
 # UGI-CorrRes for Learn2Breath
 
-**Adapting uniGradICON for Respiratory Lung CT Registration with Correspondence-Guided SVF Refinement**
+**Refining uniGradICON for Lung CT Registration with Sparse Correspondences and Learned Residual Velocity Fields**
 
-Zhexi He, Haolin Huang and Qian Wang · Learn2Reg 2026, Task 2
+**Registration pipeline implemented by Zhexi He** · Learn2Reg 2026, Task 2
 
 This is the image-only **test submission**. Given an inspiratory CT (fixed) and an expiratory CT (moving), it returns a pull displacement field on the inspiratory grid. Neither labels nor landmarks are inputs at inference. Our separate validation entry used the released annotations for per-pair refinement and selection.
 
@@ -328,14 +328,14 @@ The first command reconstructs the validation score from five-lobe Dice and cent
 - We thank the **MICCAI 2026 Learn2Reg / Learn2Breath** organizing committee, **NLST**, **COPDGene**, **DIR-Lab**, the authors of **uniGradICON**, and the authors of **Lung250M-4B** for their PyTorch CorrField implementation. The [upstream code](https://github.com/multimodallearning/Lung250M-4B/tree/53598ca8f64b13aeb774bc6e6ace486f78d73688/corrfield) is bundled under `docker/third_party/Lung250M-4B/` with the original Apache-2.0 license.
 - Released under the **Apache License 2.0** (`LICENSE`).
 
-## Provisional citation
+## Paper citation (provisional)
 
-The proceedings metadata may change before publication.
+Please cite the paper below if you use this implementation. Publication details may change when the proceedings appear.
 
 ```bibtex
 @inproceedings{he2026learn2breath,
-  title     = {Adapting uniGradICON for Respiratory Lung CT Registration with Correspondence-Guided SVF Refinement},
-  author    = {He, Zhexi and Huang, Haolin and Wang, Qian},
+  title     = {Refining {uniGradICON} for Lung {CT} Registration with Sparse Correspondences and Learned Residual Velocity Fields},
+  author    = {He, Zhexi and Huang, Haolin and Zhai, Weihao and Ni, Qionghua and Fan, Li and Wang, Qian},
   booktitle = {Proceedings of the Learn2Reg 2026 Challenge (MICCAI 2026)},
   series    = {Proceedings of Machine Learning Research},
   year      = {2026},
